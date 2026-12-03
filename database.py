@@ -5,7 +5,7 @@ Todas as operações SQL (INSERT, SELECT, UPDATE, DELETE) estão neste ficheiro.
 import os
 import sqlite3
 
-
+# Caminho do ficheiro da base de dados (pode ser alterado com a variável de ambiente DESPENSA_DB)
 DB_PATH = os.environ.get(
     "DESPENSA_DB",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "despensa.db"),
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS produtos (
 );
 """
 
-
+# SELECT base: junta produtos com o nome da categoria
 BASE_SELECT = """
 SELECT p.id, p.nome, p.categoria_id, c.nome AS categoria, p.quantidade,
        p.local, p.data_compra, p.data_validade
@@ -88,12 +88,12 @@ def criar_tabelas():
         conn.close()
 
 
-
+# ---------- CATEGORIAS ----------
 def listar_categorias():
     return consultar("SELECT id, nome FROM categorias ORDER BY id")
 
 
-
+# ---------- INSERÇÃO (R3) ----------
 def inserir_produto(nome, categoria_id, quantidade, local, data_compra, data_validade):
     """Insere um produto. As datas chegam como objetos date e são guardadas em ISO (AAAA-MM-DD)."""
     novo_id, _ = executar(
@@ -104,7 +104,7 @@ def inserir_produto(nome, categoria_id, quantidade, local, data_compra, data_val
     return novo_id
 
 
-
+# ---------- CONSULTA (R4) ----------
 def listar_produtos():
     return consultar(BASE_SELECT + " ORDER BY p.data_validade ASC, p.nome ASC")
 
@@ -135,7 +135,7 @@ def listar_a_expirar(hoje_iso, limite_iso):
     )
 
 
-
+# ---------- ALTERAÇÃO (R5) ----------
 def atualizar_produto(produto_id, nome, categoria_id, quantidade, local, data_compra, data_validade):
     """Atualiza um produto. Devolve True se existia, False caso contrário."""
     _, linhas = executar(
@@ -147,14 +147,14 @@ def atualizar_produto(produto_id, nome, categoria_id, quantidade, local, data_co
     return linhas > 0
 
 
-
+# ---------- ELIMINAÇÃO (R6) ----------
 def eliminar_produto(produto_id):
     """Elimina um produto. Devolve True se foi eliminado, False se o ID não existe."""
     _, linhas = executar("DELETE FROM produtos WHERE id = ?", (produto_id,))
     return linhas > 0
 
 
-
+# ---------- ESTATÍSTICAS PARA RELATÓRIOS (R9) ----------
 def contar_produtos():
     return consultar("SELECT COUNT(*) AS total, COALESCE(SUM(quantidade),0) AS unidades FROM produtos")[0]
 
