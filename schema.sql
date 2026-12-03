@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS categorias (
     nome TEXT NOT NULL UNIQUE
 );
 
-CREATE TABLE IF NOT EXISTS produtos (
+CREATE TABLE IF NOT EXISTS Despensa (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     nome          TEXT    NOT NULL,
     categoria_id  INTEGER NOT NULL,
