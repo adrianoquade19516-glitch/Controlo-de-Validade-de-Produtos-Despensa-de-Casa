@@ -1,158 +1,245 @@
 """
-Despensa Inteligente - Controlo de Validade de Produtos
-Ficheiro principal: menu e funcionalidades da aplicação.
+database.py - Camada de acesso à base de dados (SQLite).
+Todas as operações SQL (INSERT, SELECT, UPDATE, DELETE) estão neste ficheiro.
 """
+import os
 import sqlite3
-from datetime import date
 
-import database as db
-import validacao as v
-import relatorios as rel
-
-
-def mostrar_menu():
-    print("\n" + "=" * 40)
-    print("   DESPENSA INTELIGENTE")
-    print("   Controlo de Validade de Produtos")
-    print("=" * 40)
-    print("1 - Inserir produto")
-    print("2 - Listar todos os produtos")
-    print("3 - Pesquisar produto por nome")
-    print("4 - Alterar produto")
-    print("5 - Eliminar produto")
-    print("6 - Alertas de validade")
-    print("7 - Relatório de resumo")
-    print("0 - Sair")
+# Caminho do ficheiro da base de dados (pode ser alterado com a variável de ambiente DESPENSA_DB)
+DB_PATH = os.environ.get(
+    "DESPENSA_DB",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "despensa.db"),
+)
 
 
-def escolher_categoria(valor_atual=None):
-    categorias = db.listar_categorias()
-    print("Categorias:")
-    for c in categorias:
-        print(f"  {c['id']} - {c['nome']}")
-    ids = [c["id"] for c in categorias]
-    sufixo = " [Enter = manter]" if valor_atual else ""
-    return v.pedir(f"Categoria (número){sufixo}: ",
-                   lambda t: v.validar_opcao_numerica(t, ids), valor_atual)
+
+# Explicação: isto é um "erro inventado por nós". Quando alguém tenta meter um
+# produto com um nome que já existe, em vez de o programa rebentar, lançamos este erro
+# e depois apanhamos com try/except para mostrar uma mensagem simples.
+class NomeDuplicadoError(ValueError):
+    """Já existe um produto com este nome."""
 
 
-def escolher_local(valor_atual=None):
-    print("Locais:")
-    for i, nome in enumerate(v.LOCAIS, start=1):
-        print(f"  {i} - {nome}")
-    atual_num = v.LOCAIS.index(valor_atual) + 1 if valor_atual else None
-    sufixo = " [Enter = manter]" if valor_atual else ""
-    numero = v.pedir(f"Local (número){sufixo}: ",
-                     lambda t: v.validar_opcao_numerica(t, range(1, len(v.LOCAIS) + 1)), atual_num)
-    return v.LOCAIS[numero - 1]
+CATEGORIAS_INICIAIS = [
+    "Laticínios", "Carnes e Peixe", "Frutas e Legumes", "Mercearia",
+    "Conservas", "Congelados", "Bebidas", "Higiene e Limpeza", "Outros",
+]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS categorias (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    nome TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS produtos (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    nome          TEXT    NOT NULL,
+    categoria_id  INTEGER NOT NULL,
+    quantidade    INTEGER NOT NULL CHECK (quantidade > 0),
+    local         TEXT    NOT NULL,
+    data_compra   TEXT    NOT NULL,
+    data_validade TEXT    NOT NULL,
+    CHECK (data_validade >= data_compra),
+    FOREIGN KEY (categoria_id) REFERENCES categorias (id)
+);
+"""
+
+# Explicação: um índice UNIQUE é uma regra da própria base de dados: "não deixes haver
+# dois nomes iguais". COLLATE NOCASE faz com que "leite" e "Leite" contem como iguais.
+# Mesmo que o nosso código Python falhe a verificação, a base de dados barra na mesma.
+INDICE_NOME_UNICO = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_produtos_nome_unico "
+    "ON produtos (nome COLLATE NOCASE)"
+)
+
+# SELECT base: junta produtos com o nome da categoria
+BASE_SELECT = """
+SELECT p.id, p.nome, p.categoria_id, c.nome AS categoria, p.quantidade,
+       p.local, p.data_compra, p.data_validade
+FROM produtos p
+JOIN categorias c ON p.categoria_id = c.id
+"""
 
 
-def inserir():
-    print("\n--- Inserir novo produto ---")
-    nome = v.pedir("Nome do produto: ", v.validar_nome)
-    categoria_id = escolher_categoria()
-    quantidade = v.pedir("Quantidade: ", v.validar_quantidade)
-    local = escolher_local()
-    data_compra = v.pedir("Data de compra (DD/MM/AAAA) [Enter = hoje]: ",
-                          v.validar_data_compra, date.today())
-    data_validade = v.pedir("Data de validade (DD/MM/AAAA): ",
-                            lambda t: v.validar_validade(t, data_compra))
-
-    novo_id = db.inserir_produto(nome, categoria_id, quantidade, local, data_compra, data_validade)
-    print(f"[OK] Produto '{nome}' inserido com sucesso (ID {novo_id}).")
+def ligar():
+    """Abre uma ligação à base de dados com chaves estrangeiras ativas."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
 
 
-def listar():
-    print("\n--- Todos os produtos (ordenados por validade) ---")
-    rel.mostrar_produtos(db.listar_produtos())
+def executar(sql, params=()):
+    """Executa INSERT/UPDATE/DELETE. Devolve (id_inserido, linhas_afetadas)."""
+    conn = ligar()
+    try:
+        cur = conn.execute(sql, params)
+        conn.commit()
+        return cur.lastrowid, cur.rowcount
+    finally:
+        conn.close()
 
 
-def pesquisar():
-    print("\n--- Pesquisar produto ---")
-    termo = input("Nome (ou parte do nome): ").strip()
-    if termo == "":
-        print("[ERRO] Introduza um texto para pesquisar.")
-        return
-    rel.mostrar_produtos(db.pesquisar_por_nome(termo))
+def consultar(sql, params=()):
+    """Executa um SELECT e devolve uma lista de dicionários."""
+    conn = ligar()
+    try:
+        return [dict(linha) for linha in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
 
 
-def alterar():
-    print("\n--- Alterar produto ---")
-    rel.mostrar_produtos(db.listar_produtos())
-    produto_id = v.pedir("\nID do produto a alterar: ", v.validar_id)
-    produto = db.obter_produto(produto_id)
-    if produto is None:
-        print(f"[ERRO] Não existe nenhum produto com o ID {produto_id}.")
-        return
-
-    print("Prima Enter para manter o valor atual.")
-    nome = v.pedir(f"Nome [{produto['nome']}]: ", v.validar_nome, produto["nome"])
-    categoria_id = escolher_categoria(produto["categoria_id"])
-    quantidade = v.pedir(f"Quantidade [{produto['quantidade']}]: ", v.validar_quantidade, produto["quantidade"])
-    local = escolher_local(produto["local"])
-    compra_atual = date.fromisoformat(produto["data_compra"])
-    validade_atual = date.fromisoformat(produto["data_validade"])
-    data_compra = v.pedir(f"Data de compra [{rel.formatar_data(compra_atual)}]: ",
-                          v.validar_data_compra, compra_atual)
-    data_validade = v.pedir(f"Data de validade [{rel.formatar_data(validade_atual)}]: ",
-                            lambda t: v.validar_validade(t, data_compra), validade_atual)
-    if data_validade < data_compra:
-        print("[ERRO] A validade atual ficou anterior à nova data de compra. Introduza uma nova validade.")
-        data_validade = v.pedir("Nova data de validade: ", lambda t: v.validar_validade(t, data_compra))
-
-    if v.pedir("Guardar alterações? (s/n): ", v.validar_confirmacao):
-        db.atualizar_produto(produto_id, nome, categoria_id, quantidade, local, data_compra, data_validade)
-        print("[OK] Produto atualizado com sucesso.")
-    else:
-        print("Alteração cancelada.")
-
-
-def eliminar():
-    print("\n--- Eliminar produto ---")
-    rel.mostrar_produtos(db.listar_produtos())
-    produto_id = v.pedir("\nID do produto a eliminar: ", v.validar_id)
-    produto = db.obter_produto(produto_id)
-    if produto is None:
-        print(f"[ERRO] Não existe nenhum produto com o ID {produto_id}.")
-        return
-    if v.pedir(f"Eliminar '{produto['nome']}'? (s/n): ", v.validar_confirmacao):
-        db.eliminar_produto(produto_id)
-        print("[OK] Produto eliminado com sucesso.")
-    else:
-        print("Eliminação cancelada.")
-
-
-def main():
-    db.criar_tabelas()
-    while True:
-        mostrar_menu()
+def criar_tabelas():
+    """Cria as tabelas (se não existirem) e preenche as categorias iniciais."""
+    conn = ligar()
+    try:
+        conn.executescript(SCHEMA)
         try:
-            opcao = input("Escolha uma opção: ").strip()
-            if opcao == "1":
-                inserir()
-            elif opcao == "2":
-                listar()
-            elif opcao == "3":
-                pesquisar()
-            elif opcao == "4":
-                alterar()
-            elif opcao == "5":
-                eliminar()
-            elif opcao == "6":
-                rel.mostrar_alertas()
-            elif opcao == "7":
-                rel.relatorio_resumo()
-            elif opcao == "0":
-                print("Até à próxima!")
-                break
-            else:
-                print("[ERRO] Opção inválida. Escolha um número entre 0 e 7.")
-        except sqlite3.Error as erro:
-            print(f"[ERRO] Problema na base de dados: {erro}")
-        except (KeyboardInterrupt, EOFError):
-            print("\nPrograma terminado pelo utilizador.")
-            break
+            conn.execute(INDICE_NOME_UNICO)
+        except sqlite3.IntegrityError:
+            print("[AVISO] A base de dados já tem produtos com nomes repetidos. "
+                  "Elimine ou renomeie os repetidos para ativar a proteção na base de dados.")
+        total = conn.execute("SELECT COUNT(*) FROM categorias").fetchone()[0]
+        if total == 0:
+            conn.executemany(
+                "INSERT INTO categorias (nome) VALUES (?)",
+                [(c,) for c in CATEGORIAS_INICIAIS],
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
-if __name__ == "__main__":
-    main()
+# Explicação: a base de dados é só um ficheiro (despensa.db). Para a apagar basta apagar
+# esse ficheiro com os.remove(). Primeiro vemos se ele existe, senão dava erro.
+def apagar_base_dados():
+    """
+    Apaga o ficheiro da base de dados do disco.
+    Devolve True se foi apagado, False se o ficheiro não existia.
+    Lança OSError se não for possível apagar (ex.: ficheiro em uso).
+    """
+    if not os.path.exists(DB_PATH):
+        return False
+    os.remove(DB_PATH)
+    return True
+
+
+# ---------- CATEGORIAS ----------
+def listar_categorias():
+    return consultar("SELECT id, nome FROM categorias ORDER BY id")
+
+
+# ---------- INSERÇÃO (R3) ----------
+def inserir_produto(nome, categoria_id, quantidade, local, data_compra, data_validade):
+    """
+    Insere um produto. As datas chegam como objetos date e são guardadas em ISO (AAAA-MM-DD).
+    Lança NomeDuplicadoError se já existir um produto com o mesmo nome.
+    """
+    # 1.º passo: ver se o nome já existe (se sim, paramos aqui e damos erro)
+    if existe_nome(nome):
+        raise NomeDuplicadoError(f"Já existe um produto chamado '{nome}'.")
+    try:
+        novo_id, _ = executar(
+            "INSERT INTO produtos (nome, categoria_id, quantidade, local, data_compra, data_validade) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (nome, categoria_id, quantidade, local, data_compra.isoformat(), data_validade.isoformat()),
+        )
+    # 2.º passo (segurança extra): se mesmo assim a base de dados recusar por nome
+    # repetido, transformamos no nosso erro para o programa não crashar.
+    except sqlite3.IntegrityError as erro:
+        if "produtos.nome" in str(erro):
+            raise NomeDuplicadoError(f"Já existe um produto chamado '{nome}'.") from erro
+        raise
+    return novo_id
+
+
+# Explicação: esta função pergunta à base de dados "já existe alguém com este nome?".
+# O lower() põe tudo em minúsculas para "Maçãs" e "maçãs" serem tratados como iguais.
+# O ignorar_id serve para quando estamos a alterar: o produto não pode ser
+# considerado repetido de si próprio.
+def existe_nome(nome, ignorar_id=None):
+    """True se já existir um produto com este nome (sem distinguir maiúsculas).
+    'ignorar_id' serve para a alteração: o próprio produto não conta como repetido."""
+    r = consultar(
+        "SELECT id FROM produtos WHERE lower(nome) = lower(?) AND id IS NOT ?",
+        (nome.strip(), ignorar_id),
+    )
+    return len(r) > 0
+
+
+# ---------- CONSULTA (R4) ----------
+def listar_produtos():
+    return consultar(BASE_SELECT + " ORDER BY p.data_validade ASC, p.nome ASC")
+
+
+def obter_produto(produto_id):
+    resultado = consultar(BASE_SELECT + " WHERE p.id = ?", (produto_id,))
+    return resultado[0] if resultado else None
+
+
+def pesquisar_por_nome(termo):
+    return consultar(
+        BASE_SELECT + " WHERE p.nome LIKE ? ORDER BY p.data_validade ASC",
+        (f"%{termo}%",),
+    )
+
+
+def listar_expirados(hoje_iso):
+    return consultar(
+        BASE_SELECT + " WHERE p.data_validade < ? ORDER BY p.data_validade ASC", (hoje_iso,)
+    )
+
+
+def listar_a_expirar(hoje_iso, limite_iso):
+    return consultar(
+        BASE_SELECT + " WHERE p.data_validade >= ? AND p.data_validade <= ? "
+        "ORDER BY p.data_validade ASC",
+        (hoje_iso, limite_iso),
+    )
+
+
+# ---------- ALTERAÇÃO (R5) ----------
+def atualizar_produto(produto_id, nome, categoria_id, quantidade, local, data_compra, data_validade):
+    """Atualiza um produto. Devolve True se existia, False caso contrário.
+    Lança NomeDuplicadoError se o novo nome já pertencer a outro produto."""
+    if existe_nome(nome, ignorar_id=produto_id):
+        raise NomeDuplicadoError(f"Já existe um produto chamado '{nome}'.")
+    try:
+        _, linhas = executar(
+            "UPDATE produtos SET nome=?, categoria_id=?, quantidade=?, local=?, "
+            "data_compra=?, data_validade=? WHERE id=?",
+            (nome, categoria_id, quantidade, local,
+             data_compra.isoformat(), data_validade.isoformat(), produto_id),
+        )
+    except sqlite3.IntegrityError as erro:
+        if "produtos.nome" in str(erro):
+            raise NomeDuplicadoError(f"Já existe um produto chamado '{nome}'.") from erro
+        raise
+    return linhas > 0
+
+
+# ---------- ELIMINAÇÃO (R6) ----------
+def eliminar_produto(produto_id):
+    """Elimina um produto. Devolve True se foi eliminado, False se o ID não existe."""
+    _, linhas = executar("DELETE FROM produtos WHERE id = ?", (produto_id,))
+    return linhas > 0
+
+
+# ---------- ESTATÍSTICAS PARA RELATÓRIOS (R9) ----------
+def contar_produtos():
+    return consultar("SELECT COUNT(*) AS total, COALESCE(SUM(quantidade),0) AS unidades FROM produtos")[0]
+
+
+def contar_por_categoria():
+    return consultar(
+        "SELECT c.nome AS categoria, COUNT(p.id) AS produtos, SUM(p.quantidade) AS unidades "
+        "FROM produtos p JOIN categorias c ON p.categoria_id = c.id "
+        "GROUP BY c.id ORDER BY produtos DESC, c.nome"
+    )
+
+
+def contar_por_local():
+    return consultar(
+        "SELECT local, COUNT(*) AS produtos, SUM(quantidade) AS unidades "
+        "FROM produtos GROUP BY local ORDER BY produtos DESC"
+    )
